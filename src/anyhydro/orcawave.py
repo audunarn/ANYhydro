@@ -74,7 +74,7 @@ def _write_mesh(mesh, output):
     return _save(_path(output, ".gdf", new=True), write)
 
 
-def create_model(mesh, output, *, periods_s, headings_deg, radii_m, cog_z_m, depth_m=None):
+def create_model(mesh, output, *, periods_s, headings_deg, radii_m, cog_z_m, depth_m=None, density_kg_m3=None):
     """Write a free-floating single-body .owd referencing a full metre GDF.
 
     A HydroPanelMesh creates a companion GDF beside the model. A supplied
@@ -91,6 +91,8 @@ def create_model(mesh, output, *, periods_s, headings_deg, radii_m, cog_z_m, dep
         raise ValueError("Provide three positive finite radii and a finite CG height")
     if depth_m is not None and not (0 < depth_m < np.inf):
         raise ValueError("Depth must be positive and finite or None")
+    if density_kg_m3 is not None and not (0 < density_kg_m3 < np.inf):
+        raise ValueError("Water density must be positive and finite")
     if isinstance(mesh, HydroPanelMesh):
         mesh = _write_mesh(mesh, output.with_suffix(".gdf"))
     mesh = _path(mesh, ".gdf").resolve()
@@ -102,6 +104,8 @@ def create_model(mesh, output, *, periods_s, headings_deg, radii_m, cog_z_m, dep
         raise ValueError("Expected a full GDF with ULEN=1 and no symmetry")
     d = _api().Diffraction()
     d.UnitsSystem = "SI"
+    if density_kg_m3 is not None:
+        d.WaterDensity = float(density_kg_m3)/1000.0
     d.BodyMeshFormat = "Wamit gdf"
     d.BodyMeshSymmetry = "None"
     d.BodyMeshFileName = str(mesh)

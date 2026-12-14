@@ -62,7 +62,7 @@ def test_creation_guards_before_licence(tmp_path):
     mesh.write_text("half\n1 9.81\n1 0\n")
     options = dict(periods_s=[3.], headings_deg=[0.], radii_m=[1., 1., 1.], cog_z_m=0.)
     for key, bad in (("headings_deg", [0, 360]), ("periods_s", [0]), ("radii_m", [1., 0., 1.]),
-                     ("depth_m", -3.), ("cog_z_m", float("nan"))):
+                     ("density_kg_m3", 0.), ("depth_m", -3.), ("cog_z_m", float("nan"))):
         with pytest.raises(ValueError):
             ow.create_model(mesh, tmp_path / "out.owd", **{**options, key: bad})
     with pytest.raises(ValueError, match="full GDF"):
