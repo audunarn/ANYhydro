@@ -3,6 +3,9 @@
 Neutral frequency-domain hydrodynamic data model, validation, reference-point
 transformations and persistence for the ANY marine ecosystem.
 
+See [OrcaWave interchange](docs/ORCAWAVE.md) to generate a native model, solve it
+and import pressure banks and displacement RAOs.
+
 ANYhydro owns:
 
 - immutable hydrodynamic panel mesh, body and request records;
