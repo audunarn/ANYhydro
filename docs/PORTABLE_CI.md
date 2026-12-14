@@ -75,6 +75,7 @@ optional/native execution fails loudly instead of silently passing locally.
 | test_linux_owned_process | Linux process ownership (skips on Windows) |
 | test_mean_drift | far-field mean drift formulas, FFT derivative, MacCamy-Fuchs/Havelock cylinder anchor (scipy, no BEM) |
 | test_orcaflex_export | OrcaFlex vessel-type export data, conventions and refusals (pure); the OrcFxAPI round-trip and end-to-end checks always skip under this runner (OrcFxAPI is blocked) and run only under a plain pytest call on a licensed machine; the read-back verifier is covered by pure writer-double tests |
+| test_orcawave_native | Model input checks, GDF winding, failure handling and displacement RAO conversion with a test double. Run the opt-in licensed round trip separately as described in [ORCAWAVE.md](ORCAWAVE.md). |
 | test_owned_process | owned process lifecycle (stdlib subprocess) |
 | test_panel_accuracy_reference | panel accuracy reference contracts (mock Capytaine) |
 | test_panel_integration_candidate | panel integration candidate admission (mocked backend) |
