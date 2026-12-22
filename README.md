@@ -224,6 +224,16 @@ frozen before any future BEM. Every outcome is
 qualification, and this slice carries no BEM execution authority. See
 `docs/SOURCE_STUDY.md` for the full contract.
 
+## Use from an LLM (MCP)
+
+The package registers the domain `hydro` for the `anymcp` host (entry point
+group `anymcp.providers`; no extra dependency here). Operations: `summary`,
+`validate`, `coefficients` (added mass, damping, stiffness) and `wave_loads`
+(excitation and mean drift), read from a data set saved by
+`save_hydro_dataset`, with paging. Limits: no diffraction run, no WAMIT, HAMS
+or OrcaWave file import, no interpolation, nothing written, files up to 256 MiB.
+Water depth is reported only when the data set stores it.
+
 ## Documentation
 
 - `docs/CONVENTIONS.md` — canonical conventions and invariants.

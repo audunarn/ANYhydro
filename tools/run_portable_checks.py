@@ -68,6 +68,7 @@ PORTABLE_TEST_MODULES = (
     "test_kernel_symmetrisation",
     "test_linux_owned_process",
     "test_mean_drift",
+    "test_mcp_provider",
     "test_orcaflex_export",
     "test_orcawave_native",
     "test_owned_process",

@@ -32,6 +32,9 @@ dev = [
     "threadpoolctl>=3.6",
 ]
 
+[project.entry-points."anymcp.providers"]
+hydro = "anyhydro.mcp_provider:provider"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
