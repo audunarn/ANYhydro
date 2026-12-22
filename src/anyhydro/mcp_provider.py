@@ -177,9 +177,22 @@ def _frequencies(dataset: Any, arguments: Mapping[str, Any]) -> list[tuple[int, 
 
 
 def _json_attr(value: Any) -> Any:
+    """A stored JSON attribute as plain data; ``None`` if it is not JSON."""
+
     import json
 
-    return json.loads(value) if isinstance(value, str) else value
+    try:
+        return _plain(json.loads(value) if isinstance(value, str) else value)
+    except ValueError:
+        return None
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
 
 
 def _bounded(value: Any) -> Any:
@@ -187,7 +200,11 @@ def _bounded(value: Any) -> Any:
 
     import json
 
-    size = len(json.dumps(value))
+    value = _plain(value)
+    try:
+        size = len(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError):
+        return {"note": "cannot be shown; read it from the file"}
     return value if size <= 4000 else {"omitted_characters": size, "note": "too long to show; read it from the file"}
 
 
@@ -208,13 +225,22 @@ def _environment(attrs: Mapping[str, Any]) -> tuple[dict | None, str | None]:
         for value in (depth, rho, g):
             if isinstance(value, (str, bool)) or not float(value) > 0:
                 raise ValueError(value)
-        if not (math.isfinite(rho) and math.isfinite(g)):
+        if not (math.isfinite(rho) and math.isfinite(g)) or (depth == math.inf and stored["water_depth"] != "inf"):
             raise ValueError("not finite")
     except (KeyError, TypeError, ValueError, OverflowError):
         return None, (f"the stored wave_environment is invalid and not reported: "
                       f"{str(attrs['wave_environment'])[:200]}")
     return {"water_depth_m": "inf" if depth == math.inf else float(depth),
             "rho_kg_m3": float(rho), "gravity_m_s2": float(g)}, None
+
+
+def _content_hash(dataset: Any) -> str | None:
+    from .hashing import dataset_content_hash
+
+    try:
+        return dataset_content_hash(dataset)
+    except ValueError:  # an attribute holds a number that JSON cannot carry
+        return None
 
 
 def _hydrostatic_contract(dataset: Any) -> dict:
@@ -286,8 +312,6 @@ class _Session:
         return made
 
     def _summary(self, arguments: dict) -> dict:
-        from .hashing import dataset_content_hash
-
         dataset = self._load(arguments["path"])
         attrs = dataset.attrs
         omegas = [float(value) for value in dataset["omega"].values]
@@ -295,7 +319,9 @@ class _Session:
         limit, offset, window = _window(len(omegas), arguments)
         identity = _json_attr(attrs["body_identity"])
         bodies = []
-        for index, body in enumerate(str(value) for value in dataset["body"].values):
+        names = [str(value) for value in dataset["body"].values]
+        for index in _window(len(names), arguments)[2]:
+            body = names[index]
             entry = {"body_id": body, "enabled_dofs": list(identity[body]["enabled_dofs"])}
             for name in ("rotation_center", "center_of_mass", "center_of_buoyancy"):
                 entry[f"{name}_m"] = [float(value) for value in dataset[name].values[index]]
@@ -303,7 +329,9 @@ class _Session:
         environment, environment_note = _environment(attrs)
         made = {
             "bodies": bodies,
-            "dofs": [str(value) for value in dataset["influenced_dof"].values],
+            "bodies_total": len(names),
+            "dofs_total": int(dataset["influenced_dof"].size),
+            "dof_names": "<body_id>::<enabled dof>",
             "frequencies": {"total": len(omegas), "offset": offset, "limit": limit,
                             "omega_rad_s": [omegas[index] for index in window]},
             "headings_deg": [math.degrees(headings[index]) for index in _window(len(headings), arguments)[2]],
@@ -314,7 +342,7 @@ class _Session:
             "qualification_status": attrs["qualification_status"],
             "source": {name: str(attrs[name]) for name in
                        ("backend", "backend_version", "backend_commit", "created_utc", "request_hash")},
-            "content_hash": dataset_content_hash(dataset),
+            "content_hash": _content_hash(dataset),
         }
         if environment is None:
             made["environment_note"] = environment_note

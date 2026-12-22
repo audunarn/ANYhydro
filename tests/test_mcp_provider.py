@@ -13,9 +13,10 @@ import xarray as xr
 
 from anyhydro import assemble_hydro_dataset, load_hydro_dataset, save_hydro_dataset
 from anyhydro.capytaine_backend import _with_kochin_export
+from anyhydro.errors import SchemaError
 from anyhydro.fixtures import make_fixture_bodies, make_fixture_request, make_two_body_fixture
 from anyhydro.green_function import solve_wavenumber
-from anyhydro.hydrostatic_contract import HydrostaticContract, attach_hydrostatic_contract
+from anyhydro.hydrostatic_contract import HYDROSTATIC_CONTRACT_ATTR, HydrostaticContract, attach_hydrostatic_contract
 from anyhydro.mcp_provider import provider
 from anyhydro.mean_drift import far_field_mean_drift
 
@@ -32,7 +33,7 @@ def test_summary_and_validate(session, tmp_path):
     made = session.call("summary", {"path": "set.nc", "limit": 2, "offset": 1})
     assert made["frequencies"] == {"total": 5, "offset": 1, "limit": 2, "omega_rad_s": [0.7, 1.1]}
     assert made["headings_deg"] == pytest.approx([45.0, 90.0]) and made["headings_total"] == 3
-    assert [body["body_id"] for body in made["bodies"]][0] == ALPHA and len(made["dofs"]) == 12
+    assert made["bodies_total"] == 2 and made["dofs_total"] == 12
     assert made["qualification_status"] == "development_fixture" and made["environment"] is None
     assert session.call("validate", {"path": "set.nc"})["time_domain_ready"] is True
     save_hydro_dataset(make_two_body_fixture(include_added_mass_infinite=False), tmp_path / "noinf.nc")
@@ -219,3 +220,45 @@ def test_an_empty_drift_block_is_not_declared(session, tmp_path):
     data.attrs["mean_drift_far_field"] = "null"
     save_hydro_dataset(data, tmp_path / "null.nc")
     assert session.call("summary", {"path": "null.nc"})["mean_drift_qualification"] == "not declared"
+
+
+def test_nested_provenance_is_returned(session, tmp_path):
+    base = make_two_body_fixture()
+    provenance = {"source": "solver export", "run": {"inputs": ["body.gdf", "solver.in"]}}
+    contract = HydrostaticContract(
+        role="BUOYANCY_ONLY", force_basis="GENERALIZED_DOF", stiffness_derivative="TOTAL",
+        bodies=tuple(str(value) for value in base["body"].values), baseline_wrench=None,
+        provenance={"source": "solver export"}, full_source=None)
+    data = attach_hydrostatic_contract(base, contract)
+    stored = json.loads(data.attrs[HYDROSTATIC_CONTRACT_ATTR])
+    data.attrs[HYDROSTATIC_CONTRACT_ATTR] = json.dumps({**stored, "provenance": provenance})
+    save_hydro_dataset(data, tmp_path / "n.nc")
+    made = session.call("summary", {"path": "n.nc"})
+    assert json.loads(json.dumps(made))["hydrostatic_contract"]["provenance"] == provenance
+
+
+@pytest.mark.parametrize("text", ["N/A", "", "[1]", "3"])
+@pytest.mark.parametrize("name", ["mean_drift_far_field", "reference_transformations", "wave_environment"])
+def test_a_placeholder_attribute_breaks_no_read(session, tmp_path, name, text):
+    data = make_two_body_fixture()
+    data.attrs[name] = text
+    try:
+        save_hydro_dataset(data, tmp_path / "text.nc")
+    except SchemaError:
+        pytest.skip("the owner refuses this set")
+    assert json.dumps(session.call("summary", {"path": "text.nc"}), allow_nan=False)
+
+
+def test_a_number_that_decodes_to_infinity_breaks_no_read(session, tmp_path):
+    data = make_two_body_fixture()
+    data.attrs["wave_environment"] = '{"water_depth": 1e400, "rho": 1025, "g": 9.81}'
+    save_hydro_dataset(data, tmp_path / "inf.nc")
+    made = session.call("summary", {"path": "inf.nc"})
+    assert json.dumps(made, allow_nan=False) and made["environment"] is None
+
+
+def test_summary_pages_bodies(session):
+    whole = session.call("summary", {"path": "set.nc"})
+    first, second = (session.call("summary", {"path": "set.nc", "limit": 1, "offset": n}) for n in (0, 1))
+    assert first["bodies"] + second["bodies"] == whole["bodies"] and first["bodies_total"] == 2
+    assert whole["dofs_total"] == sum(len(body["enabled_dofs"]) for body in whole["bodies"]) == 12
