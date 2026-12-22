@@ -76,7 +76,7 @@ _OPERATIONS = (
          **_PAGE,
      }, ("path", "quantity"))},
     {"name": "wave_loads", "effect": "read",
-     "summary": "Read excitation (complex, per m wave amplitude) or mean drift by frequency, heading, DOF",
+     "summary": "Read excitation (complex, per m wave amplitude) or mean drift (per amplitude squared)",
      "input_schema": _schema({
          "path": _PATH,
          "quantity": {"type": "string", "enum": list(_LOADS), "description": "load to read"},
@@ -92,10 +92,12 @@ _GUIDE = (
     "Saved ANYhydro data sets (NetCDF-3 .nc) only; no diffraction run, no conversion of WAMIT, HAMS or "
     "OrcaWave files, no interpolation, nothing written. Start with hydro.summary, then hydro.coefficients "
     "or hydro.wave_loads. SI units, +Z up, mean surface z=0, x(t)=Re{X exp(-i w t)}, omega in rad/s, "
-    "heading is the direction of propagation from +X toward +Y. Loads are per unit wave amplitude "
-    "(excitation N/m, drift N/m^2). Matrix entry [influenced, radiating] = load on the first from motion "
-    "of the second; cross-body terms are included; no dry mass is stored. qualification_status says what "
-    "the data may be used for; reading it confers none."
+    "heading is the direction of propagation from +X toward +Y. Excitation is per unit wave amplitude and "
+    "linear in it (N/m, N.m/m); mean drift is per unit amplitude squared (N/m^2, N.m/m^2): multiply by "
+    "a^2. Matrix entry [influenced, radiating] = load on the first from motion of the second; cross-body "
+    "terms are included; no dry mass is stored. hydrostatic_contract says what the stiffness means "
+    "(role, force basis, derivative). qualification_status (and block_qualification for drift) says what "
+    "the data may be used for; reading confers none."
 )
 
 
@@ -117,8 +119,11 @@ def _check(name: str, schema: Mapping[str, Any], arguments: Any) -> dict:
         else:
             types = int if kind == "integer" else (int, float)
             ok = isinstance(value, types) and not isinstance(value, bool)
-            if ok and isinstance(value, float):
-                ok = math.isfinite(value)
+            if ok:
+                try:
+                    ok = math.isfinite(value)
+                except OverflowError:  # an integer beyond float64
+                    ok = False
         if ok and "enum" in spec:
             ok = value in spec["enum"]
         if ok and "minimum" in spec:
@@ -152,7 +157,9 @@ def _on_grid(stored: list[float], wanted: float, tolerance: float, what: str,
     def gap(value: float) -> float:
         return abs(math.remainder(value - wanted, period)) if period else abs(value - wanted)
 
-    matches = [index for index, value in enumerate(stored) if gap(value) <= tolerance]
+    matches = [index for index, value in enumerate(stored) if gap(value) == 0.0]
+    if len(matches) != 1:  # no single exact value: match within the tolerance
+        matches = [index for index, value in enumerate(stored) if gap(value) <= tolerance]
     if len(matches) != 1:
         nearest = sorted(stored, key=gap)[:5]
         raise ProviderError("NOT_ON_GRID", f"{what} does not name exactly one stored value; nothing is interpolated",
@@ -173,6 +180,42 @@ def _json_attr(value: Any) -> Any:
     import json
 
     return json.loads(value) if isinstance(value, str) else value
+
+
+def _environment(attrs: Mapping[str, Any]) -> tuple[dict | None, str | None]:
+    """The stored wave environment, or why none is reported.  The owner validates it from schema 1.3 only."""
+
+    if attrs.get("wave_environment") is None:
+        return None, "water depth, density and gravity are not stored in this data set"
+    try:
+        stored = _json_attr(attrs["wave_environment"])
+        depth, rho, g = stored["water_depth"], stored["rho"], stored["g"]
+        depth = math.inf if depth == "inf" else depth
+        for value in (depth, rho, g):
+            if isinstance(value, (str, bool)) or not value > 0:
+                raise ValueError(value)
+        if not (math.isfinite(rho) and math.isfinite(g)):
+            raise ValueError("not finite")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None, (f"the stored wave_environment is invalid and not reported: "
+                      f"{str(attrs['wave_environment'])[:200]}")
+    return {"water_depth_m": "inf" if depth == math.inf else float(depth),
+            "rho_kg_m3": float(rho), "gravity_m_s2": float(g)}, None
+
+
+def _hydrostatic_contract(dataset: Any) -> dict:
+    """What the stored stiffness means, as declared by its producer."""
+
+    from .hydrostatic_contract import (HYDROSTATIC_CONTRACT_ATTR, hydrostatic_contract_binding_matches,
+                                       read_hydrostatic_contract)
+
+    if HYDROSTATIC_CONTRACT_ATTR not in dataset.attrs:
+        return {"declared": False, "note": "no hydrostatic contract is stored: role, force basis, derivative "
+                                           "semantics and whether weight is included are not declared"}
+    stored = read_hydrostatic_contract(dataset).to_json()
+    stored.pop("source_binding", None)
+    return {"declared": True, **stored,
+            "binding_matches_dataset": hydrostatic_contract_binding_matches(dataset)}
 
 
 class _Session:
@@ -219,6 +262,9 @@ class _Session:
             return {"valid": False, "error": str(error)}
         made = {"valid": True, "schema_version": dataset.attrs["schema_version"],
                 "qualification_status": dataset.attrs["qualification_status"], "time_domain_ready": True}
+        environment, note = _environment(dataset.attrs)
+        if environment is None and dataset.attrs.get("wave_environment") is not None:
+            made["environment_note"] = note
         try:
             validate_for_time_domain(dataset)
         except TimeDomainAdmissionError as error:
@@ -240,18 +286,14 @@ class _Session:
             for name in ("rotation_center", "center_of_mass", "center_of_buoyancy"):
                 entry[f"{name}_m"] = [float(value) for value in dataset[name].values[index]]
             bodies.append(entry)
-        environment = attrs.get("wave_environment")
-        if environment is not None:
-            environment = _json_attr(environment)
-            depth = environment["water_depth"]
-            environment = {"water_depth_m": depth if depth == "inf" else float(depth),
-                           "rho_kg_m3": float(environment["rho"]), "gravity_m_s2": float(environment["g"])}
+        environment, environment_note = _environment(attrs)
         made = {
             "bodies": bodies,
             "dofs": [str(value) for value in dataset["influenced_dof"].values],
             "frequencies": {"total": len(omegas), "offset": offset, "limit": limit,
                             "omega_rad_s": [omegas[index] for index in window]},
-            "headings_deg": [math.degrees(value) for value in headings],
+            "headings_deg": [math.degrees(headings[index]) for index in _window(len(headings), arguments)[2]],
+            "headings_total": len(headings),
             "environment": environment,
             "variables": sorted(str(name) for name in dataset.data_vars),
             "schema_version": attrs["schema_version"],
@@ -261,7 +303,12 @@ class _Session:
             "content_hash": dataset_content_hash(dataset),
         }
         if environment is None:
-            made["environment_note"] = "water depth, density and gravity are not stored in this data set"
+            made["environment_note"] = environment_note
+        if "hydrostatic_stiffness" in dataset.data_vars:
+            made["hydrostatic_contract"] = _hydrostatic_contract(dataset)
+        if "mean_drift_far_field" in attrs:
+            made["mean_drift_qualification"] = _json_attr(attrs["mean_drift_far_field"]).get(
+                "qualification", "not declared")
         for name in ("coefficient_frames", "reference_transformations"):
             if name in attrs:
                 made[name] = _json_attr(attrs[name])
@@ -300,6 +347,8 @@ class _Session:
         made = {"quantity": quantity, "total": total, "offset": offset, "limit": limit, "items": items}
         if "source" in data.attrs:
             made["source"] = str(data.attrs["source"])
+        if quantity == "hydrostatic_stiffness":
+            made["hydrostatic_contract"] = _hydrostatic_contract(dataset)
         if "coefficient_frames" in dataset.attrs:
             made["coefficient_frames"] = _json_attr(dataset.attrs["coefficient_frames"])
         return made
@@ -341,12 +390,17 @@ class _Session:
             elif quantity != "mean_drift_force":
                 item["unit"] = "N.m/m" if rotation else "N/m"
             items.append(item)
-        made = {"quantity": quantity, "total": total, "offset": offset, "limit": limit, "items": items}
+        made = {"quantity": quantity, "total": total, "offset": offset, "limit": limit, "items": items,
+                "qualification_status": dataset.attrs["qualification_status"]}
+        if quantity != "mean_drift_force":
+            made["per"] = ("unit wave amplitude squared" if quantity == "mean_drift_far_field"
+                           else "unit wave amplitude")
         if quantity == "mean_drift_force":
             made["units"] = "not declared by the data-set schema; confirm with the producer"
         elif quantity == "mean_drift_far_field":
             meta = _json_attr(dataset.attrs["mean_drift_far_field"])
             made["method"] = meta["method"]
+            made["block_qualification"] = meta.get("qualification", "not declared")
             made["motions_source"] = meta["motions"].get("source")
             made["yaw_reference_m"] = meta["yaw_reference"]
         if "coefficient_frames" in dataset.attrs:

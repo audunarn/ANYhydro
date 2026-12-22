@@ -233,6 +233,9 @@ group `anymcp.providers`; no extra dependency here). Operations: `summary`,
 `save_hydro_dataset`, with paging. Limits: no diffraction run, no WAMIT, HAMS
 or OrcaWave file import, no interpolation, nothing written, files up to 256 MiB.
 Water depth is reported only when the data set stores it.
+Excitation is per unit wave amplitude; mean drift is per unit amplitude squared.
+Drift results carry the drift block's own qualification, and stiffness results
+the stored hydrostatic contract (or say that none is declared).
 
 ## Documentation
 

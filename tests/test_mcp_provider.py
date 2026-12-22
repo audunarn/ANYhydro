@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import math
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from anyhydro import assemble_hydro_dataset, load_hydro_dataset, save_hydro_data
 from anyhydro.capytaine_backend import _with_kochin_export
 from anyhydro.fixtures import make_fixture_bodies, make_fixture_request, make_two_body_fixture
 from anyhydro.green_function import solve_wavenumber
+from anyhydro.hydrostatic_contract import HydrostaticContract, attach_hydrostatic_contract
 from anyhydro.mcp_provider import provider
 from anyhydro.mean_drift import far_field_mean_drift
 
@@ -28,7 +31,7 @@ def session(tmp_path):
 def test_summary_and_validate(session, tmp_path):
     made = session.call("summary", {"path": "set.nc", "limit": 2, "offset": 1})
     assert made["frequencies"] == {"total": 5, "offset": 1, "limit": 2, "omega_rad_s": [0.7, 1.1]}
-    assert made["headings_deg"] == pytest.approx([0.0, 45.0, 90.0])
+    assert made["headings_deg"] == pytest.approx([45.0, 90.0]) and made["headings_total"] == 3
     assert [body["body_id"] for body in made["bodies"]][0] == ALPHA and len(made["dofs"]) == 12
     assert made["qualification_status"] == "development_fixture" and made["environment"] is None
     assert session.call("validate", {"path": "set.nc"})["time_domain_ready"] is True
@@ -60,15 +63,21 @@ def test_excitation_matches_the_reader(session, tmp_path):
     assert item["amplitude"] == abs(complex(owner)) and item["unit"] == "N/m"
 
 
-def test_far_field_drift_matches_the_owner(session, tmp_path):
+def _plain_set(request=None):
     body = make_fixture_bodies()[0]
-    request = make_fixture_request()
+    request = request or make_fixture_request()
     n_omega, n_dir = len(request.omegas), len(request.wave_directions)
     base = assemble_hydro_dataset(
         [body], request, added_mass=np.zeros((n_omega, 6, 6)), radiation_damping=np.zeros((n_omega, 6, 6)),
         excitation_force=np.zeros((n_omega, n_dir, 6)), hydrostatic_stiffness=np.zeros((6, 6)),
         rotation_center=[body.rotation_center], center_of_mass=[body.center_of_mass],
         center_of_buoyancy=[body.center_of_mass])
+    return base, request
+
+
+def _drift_set():
+    base, request = _plain_set()
+    n_omega, n_dir = len(request.omegas), len(request.wave_directions)
     theta = 2.0 * np.pi * np.arange(720) / 720
     wavenumbers = [solve_wavenumber(float(w), request.gravity, request.water_depth) for w in request.omegas]
     dofs = [str(value) for value in base["radiating_dof"].values]
@@ -78,6 +87,12 @@ def test_far_field_drift_matches_the_owner(session, tmp_path):
     motions = xr.DataArray(np.zeros((n_omega, n_dir, 6), complex), dims=("omega", "wave_direction", "radiating_dof"),
                            coords={name: base[name].values for name in ("omega", "wave_direction", "radiating_dof")})
     owner = far_field_mean_drift(base, motions, {"source": "fixed"})
+    return owner, request
+
+
+def test_far_field_drift_matches_the_owner(session, tmp_path):
+    owner, request = _drift_set()
+    n_omega = len(request.omegas)
     save_hydro_dataset(owner, tmp_path / "drift.nc")
     made = session.call("wave_loads", {"path": "drift.nc", "quantity": "mean_drift_far_field", "heading_deg": 0,
                                        "dof": "surge", "limit": 2})
@@ -114,3 +129,71 @@ def test_other_formats_and_broken_sets_are_refused(session, tmp_path):
 def test_conforms_to_the_host():
     check = pytest.importorskip("anymcp.check")
     assert check.check_target("hydro", "anyhydro.mcp_provider:provider") == []
+
+
+def test_drift_carries_its_own_qualification_and_amplitude_power(session, tmp_path):
+    owner, _ = _drift_set()
+    owner.attrs["qualification_status"] = "qualified"
+    save_hydro_dataset(owner, tmp_path / "drift.nc")
+    made = session.call("wave_loads", {"path": "drift.nc", "quantity": "mean_drift_far_field", "limit": 1})
+    assert made["block_qualification"] == "unqualified" and made["qualification_status"] == "qualified"
+    assert made["per"] == "unit wave amplitude squared"
+    assert session.call("summary", {"path": "drift.nc"})["mean_drift_qualification"] == "unqualified"
+    linear = session.call("wave_loads", {"path": "set.nc", "quantity": "excitation_force", "limit": 1})
+    assert linear["per"] == "unit wave amplitude"
+    assert "amplitude squared" in provider().guide
+
+
+@pytest.mark.parametrize("derivative", ["TOTAL", "INCREMENTAL_ABOUT_EQUILIBRIUM"])
+def test_stiffness_returns_the_declared_contract(session, tmp_path, derivative):
+    base = make_two_body_fixture()
+    contract = HydrostaticContract(
+        role="BUOYANCY_ONLY", force_basis="GENERALIZED_DOF", stiffness_derivative=derivative,
+        bodies=tuple(str(value) for value in base["body"].values), baseline_wrench=None,
+        provenance={"source": "test"}, full_source=None)
+    save_hydro_dataset(attach_hydrostatic_contract(base, contract), tmp_path / "c.nc")
+    query = {"path": "c.nc", "quantity": "hydrostatic_stiffness", "limit": 1}
+    for made in (session.call("coefficients", query), session.call("summary", {"path": "c.nc"})):
+        found = made["hydrostatic_contract"]
+        assert found["declared"] and found["stiffness_derivative"] == derivative
+        assert found["role"] == "BUOYANCY_ONLY" and found["binding_matches_dataset"] is True
+    bare = session.call("coefficients", {**query, "path": "set.nc"})["hydrostatic_contract"]
+    assert bare["declared"] is False
+
+
+@pytest.mark.parametrize("environment", [
+    {"water_depth": -30, "rho": 0, "g": -1},
+    {"water_depth": "deep", "rho": 1025, "g": 9.81},
+    {"water_depth": 100, "rho": "1025", "g": 9.81},
+    {"rho": 1025},
+    [1, 2, 3],
+])
+def test_an_invalid_environment_is_flagged_not_reported(session, tmp_path, environment):
+    data = make_two_body_fixture()
+    data.attrs["wave_environment"] = json.dumps(environment)
+    save_hydro_dataset(data, tmp_path / "env.nc")
+    made = session.call("summary", {"path": "env.nc"})
+    assert made["environment"] is None and "invalid" in made["environment_note"]
+    assert "invalid" in session.call("validate", {"path": "env.nc"})["environment_note"]
+
+
+def test_summary_pages_headings(session):
+    made = session.call("summary", {"path": "set.nc", "limit": 2, "offset": 1})
+    assert made["headings_total"] == 3 and made["headings_deg"] == pytest.approx([45.0, 90.0])
+    made = session.call("summary", {"path": "set.nc", "limit": 1})
+    assert made["headings_deg"] == [0.0]
+
+
+def test_an_exact_stored_frequency_is_found(session, tmp_path):
+    request = dataclasses.replace(make_fixture_request(), omegas=(0.4, 0.4000001))
+    save_hydro_dataset(_plain_set(request)[0], tmp_path / "close.nc")
+    for omega in (0.4, 0.4000001):
+        made = session.call("coefficients", {"path": "close.nc", "quantity": "added_mass",
+                                             "omega_rad_s": omega, "limit": 1})
+        assert made["items"][0]["omega_rad_s"] == omega
+    with pytest.raises(ValueError) as caught:
+        session.call("coefficients", {"path": "close.nc", "quantity": "added_mass", "omega_rad_s": 0.40000005})
+    assert caught.value.code == "NOT_ON_GRID"
+    with pytest.raises(ValueError) as caught:
+        session.call("coefficients", {"path": "close.nc", "quantity": "added_mass", "omega_rad_s": 10**400})
+    assert caught.value.code == "BAD_ARGUMENTS"
