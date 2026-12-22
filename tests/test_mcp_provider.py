@@ -166,6 +166,7 @@ def test_stiffness_returns_the_declared_contract(session, tmp_path, derivative):
     {"water_depth": "deep", "rho": 1025, "g": 9.81},
     {"water_depth": 100, "rho": "1025", "g": 9.81},
     {"rho": 1025},
+    {"water_depth": 10**400, "rho": 1025, "g": 9.81},
     [1, 2, 3],
 ])
 def test_an_invalid_environment_is_flagged_not_reported(session, tmp_path, environment):
@@ -197,3 +198,24 @@ def test_an_exact_stored_frequency_is_found(session, tmp_path):
     with pytest.raises(ValueError) as caught:
         session.call("coefficients", {"path": "close.nc", "quantity": "added_mass", "omega_rad_s": 10**400})
     assert caught.value.code == "BAD_ARGUMENTS"
+
+
+def test_long_provenance_does_not_make_pages_unreadable(session, tmp_path):
+    base = make_two_body_fixture()
+    contract = HydrostaticContract(
+        role="BUOYANCY_ONLY", force_basis="GENERALIZED_DOF", stiffness_derivative="TOTAL",
+        bodies=tuple(str(value) for value in base["body"].values), baseline_wrench=None,
+        provenance={"source": "test"} | {f"run/heading-{n:04d}/input.dat": "0" * 64 for n in range(700)}, full_source=None)
+    save_hydro_dataset(attach_hydrostatic_contract(base, contract), tmp_path / "long.nc")
+    query = {"path": "long.nc", "quantity": "hydrostatic_stiffness", "limit": 1}
+    for made in (session.call("coefficients", query), session.call("summary", {"path": "long.nc", "limit": 1})):
+        assert len(json.dumps(made)) < 10_000
+        assert made["hydrostatic_contract"]["provenance"]["omitted_characters"] > 50_000
+        assert made["hydrostatic_contract"]["role"] == "BUOYANCY_ONLY"
+
+
+def test_an_empty_drift_block_is_not_declared(session, tmp_path):
+    data = make_two_body_fixture()
+    data.attrs["mean_drift_far_field"] = "null"
+    save_hydro_dataset(data, tmp_path / "null.nc")
+    assert session.call("summary", {"path": "null.nc"})["mean_drift_qualification"] == "not declared"

@@ -182,6 +182,20 @@ def _json_attr(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
+def _bounded(value: Any) -> Any:
+    """``value``, or its length when it is too long to repeat on every page."""
+
+    import json
+
+    size = len(json.dumps(value))
+    return value if size <= 4000 else {"omitted_characters": size, "note": "too long to show; read it from the file"}
+
+
+def _drift_block(attrs: Mapping[str, Any]) -> Mapping[str, Any]:
+    block = _json_attr(attrs["mean_drift_far_field"])
+    return block if isinstance(block, Mapping) else {}
+
+
 def _environment(attrs: Mapping[str, Any]) -> tuple[dict | None, str | None]:
     """The stored wave environment, or why none is reported.  The owner validates it from schema 1.3 only."""
 
@@ -192,7 +206,7 @@ def _environment(attrs: Mapping[str, Any]) -> tuple[dict | None, str | None]:
         depth, rho, g = stored["water_depth"], stored["rho"], stored["g"]
         depth = math.inf if depth == "inf" else depth
         for value in (depth, rho, g):
-            if isinstance(value, (str, bool)) or not value > 0:
+            if isinstance(value, (str, bool)) or not float(value) > 0:
                 raise ValueError(value)
         if not (math.isfinite(rho) and math.isfinite(g)):
             raise ValueError("not finite")
@@ -214,7 +228,7 @@ def _hydrostatic_contract(dataset: Any) -> dict:
                                            "semantics and whether weight is included are not declared"}
     stored = read_hydrostatic_contract(dataset).to_json()
     stored.pop("source_binding", None)
-    return {"declared": True, **stored,
+    return {"declared": True, **{name: _bounded(value) for name, value in stored.items()},
             "binding_matches_dataset": hydrostatic_contract_binding_matches(dataset)}
 
 
@@ -307,11 +321,10 @@ class _Session:
         if "hydrostatic_stiffness" in dataset.data_vars:
             made["hydrostatic_contract"] = _hydrostatic_contract(dataset)
         if "mean_drift_far_field" in attrs:
-            made["mean_drift_qualification"] = _json_attr(attrs["mean_drift_far_field"]).get(
-                "qualification", "not declared")
+            made["mean_drift_qualification"] = _drift_block(attrs).get("qualification", "not declared")
         for name in ("coefficient_frames", "reference_transformations"):
             if name in attrs:
-                made[name] = _json_attr(attrs[name])
+                made[name] = _bounded(_json_attr(attrs[name]))
         return made
 
     def _coefficients(self, arguments: dict) -> dict:
@@ -350,7 +363,7 @@ class _Session:
         if quantity == "hydrostatic_stiffness":
             made["hydrostatic_contract"] = _hydrostatic_contract(dataset)
         if "coefficient_frames" in dataset.attrs:
-            made["coefficient_frames"] = _json_attr(dataset.attrs["coefficient_frames"])
+            made["coefficient_frames"] = _bounded(_json_attr(dataset.attrs["coefficient_frames"]))
         return made
 
     def _wave_loads(self, arguments: dict) -> dict:
@@ -404,7 +417,7 @@ class _Session:
             made["motions_source"] = meta["motions"].get("source")
             made["yaw_reference_m"] = meta["yaw_reference"]
         if "coefficient_frames" in dataset.attrs:
-            made["coefficient_frames"] = _json_attr(dataset.attrs["coefficient_frames"])
+            made["coefficient_frames"] = _bounded(_json_attr(dataset.attrs["coefficient_frames"]))
         return made
 
 
