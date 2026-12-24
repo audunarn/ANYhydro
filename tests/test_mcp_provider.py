@@ -128,7 +128,7 @@ def test_other_formats_and_broken_sets_are_refused(session, tmp_path):
 
 
 def test_conforms_to_the_host():
-    check = pytest.importorskip("anymcp.check")
+    check = pytest.importorskip("anyxmcp.check")
     assert check.check_target("hydro", "anyhydro.mcp_provider:provider") == []
 
 

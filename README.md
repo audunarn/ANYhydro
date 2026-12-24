@@ -226,8 +226,8 @@ qualification, and this slice carries no BEM execution authority. See
 
 ## Use from an LLM (MCP)
 
-The package registers the domain `hydro` for the `anymcp` host (entry point
-group `anymcp.providers`; no extra dependency here). Operations: `summary`,
+The package registers the domain `hydro` for the `anyxmcp` host (entry point
+group `anyxmcp.providers`; no extra dependency here). Operations: `summary`,
 `validate`, `coefficients` (added mass, damping, stiffness) and `wave_loads`
 (excitation and mean drift), read from a data set saved by
 `save_hydro_dataset`, with paging. Limits: no diffraction run, no WAMIT, HAMS
