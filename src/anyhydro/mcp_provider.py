@@ -1,4 +1,4 @@
-"""ANYhydro operations for the ``anymcp`` provider contract, version 1.
+"""ANYhydro operations for the ``anyxmcp`` provider contract, version 1.
 
 Reads a saved canonical hydrodynamic data set (the NetCDF-3 file written by
 ``save_hydro_dataset``): summary, validation, added mass, damping, stiffness,
